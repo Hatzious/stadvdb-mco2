@@ -1,10 +1,14 @@
 """Simulation page: concurrency and replication cases on the three-node cluster.
 
-Case 1 (implemented here): two transactions read the same row at the same time, one pinned to
-server 0 and one to the fragment holding the row. Each reads twice with a pause in between, inside
-the same transaction, so the timeline shows that readers never block each other and that both see
-the same committed value at every isolation level.
+Case 1: two transactions read the same row at the same time, one pinned to server 0 and one to
+the fragment holding the row. Each reads twice with a pause in between, inside one transaction.
 
+Case 2: one transaction writes the row while two others read it. The writer sleeps at "logged"
+(holding the row lock before COMMIT) and again at "delivering" (holding the replication entry),
+so the timeline shows both the isolation-level behaviour on the writer's server and the brief
+replication lag on the fragment. See docs/handoff.md sections 3 and 4.
+
+Worker threads only put events on a queue; every st.* call stays in the main thread.
 """
 
 from __future__ import annotations
@@ -14,33 +18,50 @@ import io
 import queue
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import streamlit as st
 
 import access
 import db
 import ui
+import writes
 from settings import Settings
 
 READ_SQL = "SELECT service_type, stop_arrival_delay FROM services WHERE stop_rdt_id = %s"
-START_GAP_SECONDS = 0.3  # T2 starts just after T1, so the overlap is easy to see in the timeline
+START_GAP_SECONDS = 0.3  # start each next transaction shortly after the previous one
+
+# Case 2 timings: the readers sleep a little longer than the writer's hold, so their second read
+# lands after COMMIT but (on the fragment) before delivery applies the entry.
+SAME_SERVER_READ_GAP = 0.6
+FRAGMENT_READ_GAP = 0.3
 
 
 @dataclass(frozen=True)
 class Reading:
-    """What one of the two concurrent transactions saw."""
+    """What one of the concurrent transactions saw."""
 
     name: str
     server_id: int
     values: tuple[object | None, ...]  # the (type, delay) pair from each of its two reads
     outcome: str  # "same value in both reads", "value changed", or the error
+    same: bool  # whether the two reads matched (expected in Case 1, not necessarily in Case 2)
+    ok: bool  # whether the transaction finished without an error
+
+
+@dataclass(frozen=True)
+class WriteOutcome:
+    """What happened to the transaction that wrote the row."""
+
+    name: str
+    server_id: int
+    detail: str
     ok: bool
 
 
 @dataclass(frozen=True)
 class Run:
-    """One recorded Case 1 run, kept in session state for the report."""
+    """One recorded run, kept in session state for the report."""
 
     case: int
     level: str
@@ -50,14 +71,23 @@ class Run:
     readings: list[Reading]
     copies: dict[int, access.Service | None]
     error: str = ""
+    writer: WriteOutcome | None = None
+    lag_seen: bool = False
 
     @property
     def consistent(self) -> bool:
-        """Case 1 passed: both readers agree with themselves and the two copies match."""
+        """The run finished cleanly and the two physical copies ended up equal."""
         if self.error or any(not reading.ok for reading in self.readings):
             return False
         copies = list(self.copies.values())
-        return len(copies) == 2 and all(copy is not None for copy in copies) and copies[0] == copies[1]
+        if self.case == 1:
+            if any(not reading.same for reading in self.readings):
+                return False
+            return len(copies) == 2 and all(copy is not None for copy in copies) and copies[0] == copies[1]
+        if self.writer is None or not self.writer.ok:
+            return False
+        # For a delete both copies should be None; for an update they should hold the same row.
+        return len(copies) == 2 and copies[0] == copies[1]
 
 
 def _describe(value: tuple[object | None, ...] | None) -> str:
@@ -93,17 +123,56 @@ def _read_twice(
                 values.append(value)
                 db.emit(report, server_id, f"read {number}", _describe(value))
                 if number == 1:
-                    # Hold this transaction open so the other reader definitely overlaps it.
+                    # Hold this transaction open so the other transactions overlap it.
                     cur.execute("SELECT pg_sleep(%s)", (pause,))
-    except Exception as error:  # ServerDown, Refused, or a bug: all of it belongs in the timeline
+    except db.ServerProblem as error:  # ServerDown or Refused belongs in the timeline
         outcome = f"{type(error).__name__}: {error}"
         events.put((time.time(), name, server_id, type(error).__name__, str(error)))
-        return Reading(name, server_id, tuple(values), outcome, False)
+        return Reading(name, server_id, tuple(values), outcome, False, False)
 
     same = values[0] == values[1]
     outcome = "same value in both reads" if same else "value changed between the reads"
     events.put((time.time(), name, server_id, "result", outcome))
-    return Reading(name, server_id, tuple(values), outcome, same)
+    return Reading(name, server_id, tuple(values), outcome, same, True)
+
+
+def _write_with_hold(
+    settings: Settings,
+    operation: str,
+    before: access.Service,
+    after: access.Service | None,
+    level: str,
+    pause: float,
+    name: str,
+    events: queue.Queue[tuple[float, str, int, str, str]],
+) -> WriteOutcome:
+    """The real write path, paused at two points so the race is visible in the timeline."""
+
+    def report(event: db.Event) -> None:
+        events.put((event.at, name, event.server_id, event.step, event.detail))
+        if event.step == "logged":
+            # Inside the primary's transaction, right before COMMIT: the row lock stays held.
+            time.sleep(pause)
+        elif event.step == "delivering":
+            # Inside the delivery transaction: the entry stays pending on the other copy.
+            time.sleep(pause)
+
+    try:
+        if operation == "update":
+            result = writes.update_row(settings, before, after, isolation=level, on_event=report)
+        else:
+            result = writes.delete_row(settings, before, isolation=level, on_event=report)
+    except (db.ServerProblem, access.Unavailable) as error:
+        step = type(error).__name__
+        events.put((time.time(), name, settings.server_id, step, str(error)))
+        return WriteOutcome(name, settings.server_id, f"{step}: {error}", False)
+
+    detail = (
+        f"{operation} committed on server {result.primary}; entry #{result.entry_id} "
+        f"for server {result.secondary}; other copy {result.other_copy}"
+    )
+    events.put((time.time(), name, result.primary, "writer done", detail))
+    return WriteOutcome(name, result.primary, detail, True)
 
 
 def run_case1(settings: Settings, row: access.Service, level: str, pause: float) -> Run:
@@ -131,18 +200,73 @@ def run_case1(settings: Settings, row: access.Service, level: str, pause: float)
     while not events.empty():
         timeline.append(events.get())
 
+    copies, error = _compare_copies(settings, row.stop_rdt_id, level, server_ids)
+    return Run(
+        1, level, row.stop_rdt_id, fragment, sorted(timeline),
+        [readings[f"T{number}"] for number in (1, 2)], copies, error,
+    )
+
+
+def _compare_copies(
+    settings: Settings, row_id: int, level: str, server_ids: tuple[int, ...]
+) -> tuple[dict[int, access.Service | None], str]:
+    """Read one row directly from each copy, after the transactions have finished."""
     copies: dict[int, access.Service | None] = {}
     error = ""
     for server_id in server_ids:
         try:
-            copies[server_id] = access.read_on(settings, server_id, row.stop_rdt_id, isolation=level)
+            copies[server_id] = access.read_on(settings, server_id, row_id, isolation=level)
         except (db.ServerProblem, access.Unavailable) as problem:
             copies[server_id] = None
             error = f"Couldn't compare copies: {problem}"
+    return copies, error
+
+
+def run_case2(settings: Settings, before: access.Service, operation: str, level: str, pause: float) -> Run:
+    """One writer on server 0, a reader on server 0, and a reader on the row's fragment."""
+    fragment = access.fragment_for(before.service_type)
+    events: queue.Queue[tuple[float, str, int, str, str]] = queue.Queue()
+    writer: dict[str, WriteOutcome] = {}
+    readings: dict[str, Reading] = {}
+    after = None
+    if operation == "update":
+        after = replace(before, stop_arrival_delay=(before.stop_arrival_delay or 0) + 3)
+
+    def write_job() -> None:
+        writer["T1"] = _write_with_hold(settings, operation, before, after, level, pause, "T1", events)
+
+    def read_job(name: str, server_id: int, gap: float) -> None:
+        readings[name] = _read_twice(settings, server_id, before.stop_rdt_id, level, gap, name, events)
+
+    threads = [
+        threading.Thread(target=write_job),
+        threading.Thread(target=read_job, args=("T2", 0, pause + SAME_SERVER_READ_GAP)),
+        threading.Thread(target=read_job, args=("T3", fragment, pause + FRAGMENT_READ_GAP)),
+    ]
+    threads[0].start()
+    time.sleep(START_GAP_SECONDS)
+    for thread in threads[1:]:
+        thread.start()
+        time.sleep(START_GAP_SECONDS)
+    for thread in threads:
+        thread.join()
+
+    timeline: list[tuple[float, str, int, str, str]] = []
+    while not events.empty():
+        timeline.append(events.get())
+    timeline.sort()
+
+    copies, error = _compare_copies(settings, before.stop_rdt_id, level, (0, fragment))
+
+    # The fragment reader saw a lag only if its second read happened before delivery applied the entry.
+    fragment_second = [at for at, name, sid, step, _ in timeline if name == "T3" and step == "read 2"]
+    applied = [at for at, name, sid, step, _ in timeline if step == "applied" and sid == fragment]
+    lag_seen = bool(fragment_second and applied and fragment_second[0] < applied[-1])
 
     return Run(
-        1, level, row.stop_rdt_id, fragment, sorted(timeline),
-        [readings[f"T{number}"] for number in (1, 2)], copies, error,
+        2, level, before.stop_rdt_id, fragment, timeline,
+        [readings[name] for name in ("T2", "T3")], copies, error,
+        writer["T1"], lag_seen,
     )
 
 
@@ -161,6 +285,77 @@ def _runs_csv(runs: list[Run]) -> str:
     return output.getvalue()
 
 
+def _show_run(run: Run, count: int) -> None:
+    """Render one stored run. Called from the main thread only."""
+    st.divider()
+    st.write(f"**Run {count}** — case {run.case} · {run.level} · row {run.row_id}")
+    details = [f"{reading.name} on {ui.SERVER_NAMES[reading.server_id]}" for reading in run.readings]
+    if run.writer is not None:
+        details.insert(0, f"{run.writer.name} (writer) on {ui.SERVER_NAMES.get(run.writer.server_id, '—')}")
+    st.caption("Transactions: " + ", ".join(details) + f". Row owned by {ui.SERVER_NAMES[run.fragment]}.")
+    if run.writer is not None:
+        st.caption(f"Writer: {run.writer.detail}.")
+
+    if run.case == 1:
+        if run.consistent:
+            st.success("Consistent: both readers saw the same value twice and the two copies of the row match.")
+        else:
+            st.warning("Not all checks passed — see the timeline and copies below.")
+    else:
+        if run.consistent:
+            st.success("Consistent: the write committed once, no transaction failed, and the two copies converged.")
+        else:
+            st.warning("Not all checks passed — see the timeline and copies below.")
+        if run.lag_seen:
+            st.info(
+                "Replication lag: the fragment reader still saw the old committed value after server 0 "
+                "committed, before delivery applied the entry. That is a committed old value, not a dirty read."
+            )
+        st.caption(
+            "Compare the two reads with the table in docs/handoff.md §4: on the writer's server, "
+            "READ COMMITTED can see the new value on the second read, while REPEATABLE READ and "
+            "SERIALIZABLE keep the first snapshot."
+        )
+    if run.error:
+        st.error(run.error)
+
+    st.markdown("**Timeline**")
+    begin = run.timeline[0][0] if run.timeline else 0.0
+    st.dataframe(
+        [
+            {
+                "Time": f"+{(at - begin) * 1000:.0f} ms",
+                "Transaction": name,
+                "Server": ui.SERVER_NAMES.get(server_id, f"server {server_id}"),
+                "Step": step,
+                "Detail": detail,
+            }
+            for at, name, server_id, step, detail in run.timeline
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+    for reading in run.readings:
+        st.caption(f"{reading.name} ({ui.SERVER_NAMES[reading.server_id]}): {reading.outcome}.")
+
+    st.markdown("**Copies after the run**")
+    st.dataframe(
+        [
+            {
+                "Server": ui.SERVER_NAMES[server_id],
+                "Present": "yes" if copy is not None else "not readable",
+                "Type": (copy.service_type or "(none)") if copy is not None else "—",
+                "Delay (min)": (
+                    "(none)" if copy is None or copy.stop_arrival_delay is None else copy.stop_arrival_delay
+                ),
+            }
+            for server_id, copy in sorted(run.copies.items())
+        ],
+        hide_index=True,
+        width="stretch",
+    )
+
+
 # --- Page ---------------------------------------------------------------------------------------
 
 settings = ui.get_settings()
@@ -169,13 +364,6 @@ state = st.session_state
 state.setdefault("sim_runs", [])
 
 st.title("Simulation")
-st.subheader("Case 1 — concurrent reads of the same row")
-st.write(
-    "Two transactions read the same row at the same time: one on server 0 (which holds every row) "
-    "and one on the fragment that holds the row. Each reads twice with a pause in between. "
-    "Readers never block readers, so both transactions should finish and see the same committed "
-    "value at every isolation level."
-)
 st.caption(
     f"Isolation level for these transactions: **{level}** (set in the sidebar). "
     "Replication delivery always runs at READ COMMITTED."
@@ -186,6 +374,16 @@ try:
     default_row_id = sample.rows[0].stop_rdt_id if sample.rows else 1
 except (access.Unavailable, db.ServerProblem):
     default_row_id = 1  # the suggested ID is only a convenience; the user can type any ID
+
+# --- Case 1: concurrent reads ------------------------------------------------------------------
+
+st.subheader("Case 1 — concurrent reads of the same row")
+st.write(
+    "Two transactions read the same row at the same time: one on server 0 (which holds every row) "
+    "and one on the fragment that holds the row. Each reads twice with a pause in between. "
+    "Readers never block readers, so both transactions should finish and see the same committed "
+    "value at every isolation level."
+)
 
 id_col, pause_col, run_col = st.columns([1, 1, 2])
 row_id = id_col.number_input(
@@ -209,59 +407,57 @@ if start_run:
         result = run_case1(settings, found.row, level, float(pause))
     state["sim_runs"].append(result)
 
-if state["sim_runs"]:
-    latest = state["sim_runs"][-1]
-    st.divider()
-    st.write(f"**Run {len(state['sim_runs'])}** — case 1 · {latest.level} · row {latest.row_id}")
-    st.caption(
-        "Readers: "
-        + ", ".join(f"{reading.name} on {ui.SERVER_NAMES[reading.server_id]}" for reading in latest.readings)
-        + f". Row owned by {ui.SERVER_NAMES[latest.fragment]}."
-    )
-    if latest.consistent:
-        st.success("Consistent: both readers saw the same value twice and the two copies of the row match.")
-    else:
-        st.warning("Not all checks passed — see the timeline and copies below.")
-    if latest.error:
-        st.error(latest.error)
+# --- Case 2: one writer, two readers ------------------------------------------------------------
 
-    st.markdown("**Timeline**")
-    begin = latest.timeline[0][0] if latest.timeline else 0.0
-    st.dataframe(
-        [
-            {
-                "Time": f"+{(at - begin) * 1000:.0f} ms",
-                "Transaction": name,
-                "Server": ui.SERVER_NAMES.get(server_id, f"server {server_id}"),
-                "Step": step,
-                "Detail": detail,
-            }
-            for at, name, server_id, step, detail in latest.timeline
-        ],
-        hide_index=True,
-        width="stretch",
-    )
-    for reading in latest.readings:
-        st.caption(f"{reading.name} ({ui.SERVER_NAMES[reading.server_id]}): {reading.outcome}.")
+st.divider()
+st.subheader("Case 2 — one writer, two readers on the same row")
+st.write(
+    "T1 changes the row on server 0 and holds it open before COMMIT. T2 reads twice on server 0 "
+    "(the writer's server) and T3 reads twice on the fragment holding the row. Both readers make "
+    "their first read while T1 is still open, and their second read after it commits. Delivery is "
+    "held briefly as well, so the fragment can show the committed old value for a moment."
+)
 
-    st.markdown("**Copies after the run**")
-    st.dataframe(
-        [
-            {
-                "Server": ui.SERVER_NAMES[server_id],
-                "Present": "yes" if copy is not None else "not readable",
-                "Type": (copy.service_type or "(none)") if copy is not None else "—",
-                "Delay (min)": (
-                    "(none)" if copy is None or copy.stop_arrival_delay is None else copy.stop_arrival_delay
-                ),
-            }
-            for server_id, copy in sorted(latest.copies.items())
-        ],
-        hide_index=True,
-        width="stretch",
-    )
-    st.caption(f"{len(state['sim_runs'])} run(s) recorded in this session (change the isolation level and run again).")
-    st.download_button(
-        "Download case 1 runs (CSV)", data=_runs_csv(state["sim_runs"]), file_name="case1_runs.csv",
-        mime="text/csv", key="case1_runs_csv",
-    )
+case2_row_id = st.number_input(
+    "Case 2 demo row ID", min_value=1, value=state.get("sim_row_id_2", default_row_id), step=1,
+    key="case2_row_id",
+    help="Pick a row from the Records page. Case 2 changes or deletes it.",
+)
+op_col, hold_col, run2_col = st.columns([1, 1, 2])
+operation = op_col.radio("Writer's change", ["Update delay", "Delete row"], key="case2_operation")
+hold = hold_col.number_input("Hold write / delivery (s)", min_value=1.0, max_value=10.0,
+                             value=3.0, step=0.5, key="case2_hold")
+start_run2 = run2_col.button("▶ Run case 2", type="primary")
+if operation == "Delete row":
+    st.caption("A delete removes the row from both copies; pick a different demo ID for the next run.")
+else:
+    st.caption("Each update changes the delay by +3; note the value shown before and after your run.")
+
+if start_run2:
+    state["sim_row_id_2"] = case2_row_id
+    try:
+        found2 = access.get_row(settings, case2_row_id, isolation=level)
+    except (access.Unavailable, db.ServerProblem) as problem:
+        st.error(f"Can't look up row {case2_row_id}: {problem}")
+        st.stop()
+    if found2.row is None:
+        st.error("That row doesn't exist on any reachable server. Pick another ID from the Records page.")
+        st.stop()
+    with st.spinner("Running the writer and two readers at the same time..."):
+        result2 = run_case2(settings, found2.row, "update" if operation == "Update delay" else "delete",
+                            level, float(hold))
+    state["sim_runs"].append(result2)
+
+# --- Stored runs --------------------------------------------------------------------------------
+
+for case_number, label in ((1, "Case 1"), (2, "Case 2")):
+    runs = [run for run in state["sim_runs"] if run.case == case_number]
+    if runs:
+        st.subheader(f"Results — {label}")
+        _show_run(runs[-1], len(state["sim_runs"]))
+
+st.caption(f"{len(state['sim_runs'])} run(s) recorded in this session (change the isolation level and run again).")
+st.download_button(
+    "Download simulation runs (CSV)", data=_runs_csv(state["sim_runs"]),
+    file_name="simulation_runs.csv", mime="text/csv", key="simulation_runs_csv",
+)
