@@ -1,0 +1,125 @@
+2026-11-30 23:32:13,238 [INFO] Starting Step 5 Failure & Recovery Test Suite (3 trials per case)
+2026-11-30 23:32:13,238 [INFO] Logging output to C:\Users\Sofia\Documents\csst\stadvdb\stadvdb-mco2\test_results_step4.log
+2026-11-30 23:32:32,033 [INFO] Created synthetic test records: [71195827, 71195828, 71195829, 71195830]
+2026-11-30 23:32:32,033 [INFO] === CASE 1 (Fragment->Central Write Failover (Central Down)) | Trial 1 | Target: Server 0 (Hera / Central) ===
+2026-11-30 23:32:32,034 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl stop postgresql
+2026-11-30 23:32:32,569 [INFO]   [DOWN] Server 0 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:32:34,292 [INFO]   [SURVIVOR OK] Committed on Server 1 (secondary=0 status=pending), verified read delay=111
+2026-11-30 23:32:37,293 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl start postgresql
+2026-11-30 23:32:40,015 [INFO]   [RESTARTED] Server 0 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:32:44,044 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=111) in 4.03s
+2026-11-30 23:32:44,380 [INFO]   [LOAD SUMMARY] Concurrent reads=11, writes=3, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:32:44,380 [INFO]   [PASS] Case 1 Trial 1 passed cleanly.
+
+2026-11-30 23:32:44,380 [INFO] === CASE 1 (Fragment->Central Write Failover (Central Down)) | Trial 2 | Target: Server 0 (Hera / Central) ===
+2026-11-30 23:32:44,381 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl stop postgresql
+2026-11-30 23:32:44,883 [INFO]   [DOWN] Server 0 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:32:45,811 [INFO]   [SURVIVOR OK] Committed on Server 1 (secondary=0 status=pending), verified read delay=112
+2026-11-30 23:32:48,811 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl start postgresql
+2026-11-30 23:32:52,018 [INFO]   [RESTARTED] Server 0 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:33:01,847 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=112) in 9.83s
+2026-11-30 23:33:04,181 [INFO]   [LOAD SUMMARY] Concurrent reads=15, writes=5, handled_edit_conflicts=1, unhandled_errors=0
+2026-11-30 23:33:04,181 [INFO]   [PASS] Case 1 Trial 2 passed cleanly.
+
+2026-11-30 23:33:04,181 [INFO] === CASE 1 (Fragment->Central Write Failover (Central Down)) | Trial 3 | Target: Server 0 (Hera / Central) ===
+2026-11-30 23:33:04,182 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl stop postgresql
+2026-11-30 23:33:04,825 [INFO]   [DOWN] Server 0 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:33:06,359 [INFO]   [SURVIVOR OK] Committed on Server 1 (secondary=0 status=pending), verified read delay=113
+2026-11-30 23:33:09,360 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl start postgresql
+2026-11-30 23:33:12,367 [INFO]   [RESTARTED] Server 0 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:33:21,835 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=113) in 9.47s
+2026-11-30 23:33:23,534 [INFO]   [LOAD SUMMARY] Concurrent reads=12, writes=5, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:33:23,534 [INFO]   [PASS] Case 1 Trial 3 passed cleanly.
+
+2026-11-30 23:33:23,534 [INFO] === CASE 2 (Central Recovery & Outbox Catch-Up) | Trial 1 | Target: Server 0 (Hera / Central) ===
+2026-11-30 23:33:23,534 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl stop postgresql
+2026-11-30 23:33:24,087 [INFO]   [DOWN] Server 0 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:33:26,643 [INFO]   [SURVIVOR OK] Committed on Server 2 (secondary=0 status=pending), verified read delay=121
+2026-11-30 23:33:29,644 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl start postgresql
+2026-11-30 23:33:32,359 [INFO]   [RESTARTED] Server 0 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:33:40,683 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=121) in 8.32s
+2026-11-30 23:33:41,986 [INFO]   [LOAD SUMMARY] Concurrent reads=16, writes=3, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:33:41,986 [INFO]   [PASS] Case 2 Trial 1 passed cleanly.
+
+2026-11-30 23:33:41,986 [INFO] === CASE 2 (Central Recovery & Outbox Catch-Up) | Trial 2 | Target: Server 0 (Hera / Central) ===
+2026-11-30 23:33:41,987 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl stop postgresql
+2026-11-30 23:33:42,568 [INFO]   [DOWN] Server 0 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:33:44,708 [INFO]   [SURVIVOR OK] Committed on Server 2 (secondary=0 status=pending), verified read delay=122
+2026-11-30 23:33:47,709 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl start postgresql
+2026-11-30 23:33:50,825 [INFO]   [RESTARTED] Server 0 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:33:59,884 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=122) in 9.06s
+2026-11-30 23:33:59,980 [INFO]   [LOAD SUMMARY] Concurrent reads=10, writes=7, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:33:59,981 [INFO]   [PASS] Case 2 Trial 2 passed cleanly.
+
+2026-11-30 23:33:59,981 [INFO] === CASE 2 (Central Recovery & Outbox Catch-Up) | Trial 3 | Target: Server 0 (Hera / Central) ===
+2026-11-30 23:33:59,981 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl stop postgresql
+2026-11-30 23:34:00,805 [INFO]   [DOWN] Server 0 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:34:03,441 [INFO]   [SURVIVOR OK] Committed on Server 2 (secondary=0 status=pending), verified read delay=123
+2026-11-30 23:34:06,442 [INFO]   [SSH] Server 0 (Hera / Central): sudo systemctl start postgresql
+2026-11-30 23:34:09,525 [INFO]   [RESTARTED] Server 0 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:34:17,586 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=123) in 8.06s
+2026-11-30 23:34:17,605 [INFO]   [LOAD SUMMARY] Concurrent reads=12, writes=3, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:34:17,605 [INFO]   [PASS] Case 2 Trial 3 passed cleanly.
+
+2026-11-30 23:34:17,605 [INFO] === CASE 3 (Central->Fragment Write Failover (Fragment 1 Down)) | Trial 1 | Target: Server 1 (Artemis / Sprinter) ===
+2026-11-30 23:34:17,606 [INFO]   [SSH] Server 1 (Artemis / Sprinter): sudo systemctl stop postgresql
+2026-11-30 23:34:18,358 [INFO]   [DOWN] Server 1 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:34:20,071 [INFO]   [SURVIVOR OK] Committed on Server 0 (secondary=1 status=pending), verified read delay=131
+2026-11-30 23:34:23,072 [INFO]   [SSH] Server 1 (Artemis / Sprinter): sudo systemctl start postgresql
+2026-11-30 23:34:26,003 [INFO]   [RESTARTED] Server 1 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:34:38,589 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=131) in 12.59s
+2026-11-30 23:34:38,892 [INFO]   [LOAD SUMMARY] Concurrent reads=15, writes=6, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:34:38,892 [INFO]   [PASS] Case 3 Trial 1 passed cleanly.
+
+2026-11-30 23:34:38,892 [INFO] === CASE 3 (Central->Fragment Write Failover (Fragment 1 Down)) | Trial 2 | Target: Server 1 (Artemis / Sprinter) ===
+2026-11-30 23:34:38,893 [INFO]   [SSH] Server 1 (Artemis / Sprinter): sudo systemctl stop postgresql
+2026-11-30 23:34:39,703 [INFO]   [DOWN] Server 1 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:34:41,295 [INFO]   [SURVIVOR OK] Committed on Server 0 (secondary=1 status=pending), verified read delay=132
+2026-11-30 23:34:44,296 [INFO]   [SSH] Server 1 (Artemis / Sprinter): sudo systemctl start postgresql
+2026-11-30 23:34:47,170 [INFO]   [RESTARTED] Server 1 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:35:02,078 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=132) in 14.91s
+2026-11-30 23:35:02,770 [INFO]   [LOAD SUMMARY] Concurrent reads=18, writes=6, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:35:02,770 [INFO]   [PASS] Case 3 Trial 2 passed cleanly.
+
+2026-11-30 23:35:02,770 [INFO] === CASE 3 (Central->Fragment Write Failover (Fragment 1 Down)) | Trial 3 | Target: Server 1 (Artemis / Sprinter) ===
+2026-11-30 23:35:02,771 [INFO]   [SSH] Server 1 (Artemis / Sprinter): sudo systemctl stop postgresql
+2026-11-30 23:35:03,600 [INFO]   [DOWN] Server 1 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:35:05,647 [INFO]   [SURVIVOR OK] Committed on Server 0 (secondary=1 status=pending), verified read delay=133
+2026-11-30 23:35:08,647 [INFO]   [SSH] Server 1 (Artemis / Sprinter): sudo systemctl start postgresql
+2026-11-30 23:35:11,576 [INFO]   [RESTARTED] Server 1 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:35:14,353 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=133) in 2.78s
+2026-11-30 23:35:14,669 [INFO]   [LOAD SUMMARY] Concurrent reads=13, writes=2, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:35:14,669 [INFO]   [PASS] Case 3 Trial 3 passed cleanly.
+
+2026-11-30 23:35:14,670 [INFO] === CASE 4 (Fragment 2 Recovery & Outbox Catch-Up) | Trial 1 | Target: Server 2 (Athena / Other) ===
+2026-11-30 23:35:14,670 [INFO]   [SSH] Server 2 (Athena / Other): sudo systemctl stop postgresql
+2026-11-30 23:35:15,426 [INFO]   [DOWN] Server 2 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:35:17,111 [INFO]   [SURVIVOR OK] Committed on Server 0 (secondary=2 status=pending), verified read delay=141
+2026-11-30 23:35:20,112 [INFO]   [SSH] Server 2 (Athena / Other): sudo systemctl start postgresql
+2026-11-30 23:35:23,057 [INFO]   [RESTARTED] Server 2 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:35:35,666 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=141) in 12.61s
+2026-11-30 23:35:35,791 [INFO]   [LOAD SUMMARY] Concurrent reads=16, writes=6, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:35:35,792 [INFO]   [PASS] Case 4 Trial 1 passed cleanly.
+
+2026-11-30 23:35:35,792 [INFO] === CASE 4 (Fragment 2 Recovery & Outbox Catch-Up) | Trial 2 | Target: Server 2 (Athena / Other) ===
+2026-11-30 23:35:35,792 [INFO]   [SSH] Server 2 (Athena / Other): sudo systemctl stop postgresql
+2026-11-30 23:35:36,657 [INFO]   [DOWN] Server 2 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:35:38,506 [INFO]   [SURVIVOR OK] Committed on Server 0 (secondary=2 status=pending), verified read delay=142
+2026-11-30 23:35:41,507 [INFO]   [SSH] Server 2 (Athena / Other): sudo systemctl start postgresql
+2026-11-30 23:35:44,365 [INFO]   [RESTARTED] Server 2 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:35:54,089 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=142) in 9.72s
+2026-11-30 23:35:54,267 [INFO]   [LOAD SUMMARY] Concurrent reads=17, writes=4, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:35:54,268 [INFO]   [PASS] Case 4 Trial 2 passed cleanly.
+
+2026-11-30 23:35:54,268 [INFO] === CASE 4 (Fragment 2 Recovery & Outbox Catch-Up) | Trial 3 | Target: Server 2 (Athena / Other) ===
+2026-11-30 23:35:54,268 [INFO]   [SSH] Server 2 (Athena / Other): sudo systemctl stop postgresql
+2026-11-30 23:35:55,006 [INFO]   [DOWN] Server 2 confirmed offline. Performing degraded-mode write...
+2026-11-30 23:35:56,498 [INFO]   [SURVIVOR OK] Committed on Server 0 (secondary=2 status=pending), verified read delay=143
+2026-11-30 23:35:59,498 [INFO]   [SSH] Server 2 (Athena / Other): sudo systemctl start postgresql
+2026-11-30 23:36:03,169 [INFO]   [RESTARTED] Server 2 PostgreSQL back online. Waiting for catch-up convergence...
+2026-11-30 23:36:12,826 [INFO]   [CONVERGED] Server 0 & Fragment matched (delay=143) in 9.66s
+2026-11-30 23:36:13,150 [INFO]   [LOAD SUMMARY] Concurrent reads=16, writes=2, handled_edit_conflicts=0, unhandled_errors=0
+2026-11-30 23:36:13,150 [INFO]   [PASS] Case 4 Trial 3 passed cleanly.
+
+2026-11-30 23:36:13,150 [INFO] ALL 12 TRIALS ACROSS ALL 4 CASES PASSED SUCCESSFULLY.
+2026-11-30 23:36:13,150 [INFO] Cleaning up synthetic test records [71195827, 71195828, 71195829, 71195830]...
