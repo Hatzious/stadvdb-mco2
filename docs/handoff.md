@@ -211,6 +211,10 @@ That contrast shows why the app uses the before-check (optimistic concurrency co
 transaction, server, step), who succeeded or failed and why, and the final copies on server 0 and
 the fragment. Save runs (e.g. to a list in `st.session_state`, or a downloadable CSV) for the report.
 
+`scripts/simulate.py` runs Case 3 and the replication demo without Streamlit, with the same
+building blocks, and writes a timeline CSV plus a JSON summary to `data/simulation/`. See
+README → Headless simulation scripts for the commands.
+
 ---
 
 ## 5. Node monitor page

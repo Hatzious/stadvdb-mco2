@@ -569,6 +569,31 @@ Other controls:
 
 The same commands work for the replay service: replace `stadvdb-app` with `stadvdb-replay`.
 
+## Headless simulation scripts
+
+For repeatable report runs, `scripts/simulate.py` runs the concurrency and replication scenarios
+without Streamlit. It uses the same `db` / `access` / `writes` / `replication` code as the webapp and
+needs the same settings (and, on a laptop, the SSH tunnel from the next section). Results are
+written to `data/simulation/`, which git ignores.
+
+```powershell
+uv run python scripts/simulate.py concurrent-update --row-id 12345 --all-levels
+uv run python scripts/simulate.py concurrent-update --row-id 12345 --operation delete --all-levels
+uv run python scripts/simulate.py replication --row-id 12345 --all-levels
+uv run python scripts/simulate.py replication --row-id 12345 --node-down
+```
+
+Options: `--operation delete` (delete instead of update; pick another ID for each delete run),
+`--hold 5` (seconds a lock / log entry is held), `--isolation "SERIALIZABLE"` (one level),
+`--output <folder>`. Each run prints a summary and saves a timeline CSV plus a JSON summary. A
+scenario that fails to end consistently exits with code 1, so it can be used in a shell loop.
+
+`concurrent-update` is the Case 3 scenario: two writers try to change the same row, T1 holds the
+row lock, and T2 gets `EditConflict` at READ COMMITTED (and below) or `Refused(40001)` at
+REPEATABLE READ / SERIALIZABLE. Only T1's value survives on both copies. `replication` shows a log
+entry moving from pending to applied; `--node-down` simulates the target being unavailable and
+then recovering (no PostgreSQL service is actually stopped).
+
 ## Development access (SSH tunnel)
 
 The databases are only reachable on the servers' internal network; the gateway doesn't forward port 5432.
