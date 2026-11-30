@@ -32,5 +32,6 @@ page = st.navigation([
     st.Page("views/records.py", title="Records", icon="📋", default=True),
     st.Page("views/simulation.py", title="Simulation", icon="🧪"),
     st.Page("views/connection_check.py", title="Connection check", icon="🔌"),
+    st.Page("views/node_monitor.py", title="Node monitor", icon="🖥️"),
 ])
 page.run()
