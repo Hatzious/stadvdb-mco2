@@ -4,7 +4,7 @@
 Examples (from the repo root, with .streamlit/secrets.toml set up):
 
     uv run python scripts/simulate.py concurrent-update --row-id 12345 --all-levels
-    uv run python scripts/simulate.py concurrent-update --row-id 12345 --operation delete --all-levels
+    uv run python scripts/simulate.py concurrent-update --row-id 12345 --operation delete --isolation "READ COMMITTED"
     uv run python scripts/simulate.py replication --row-id 12345 --node-down
 
 Results go to data/simulation/ (git-ignored). Requires the SSH tunnel when run from a laptop.
@@ -72,6 +72,11 @@ def main() -> None:
 
     if args.node_down and args.scenario != "replication":
         parser.error("--node-down only applies to the replication scenario")
+    if args.all_levels and args.operation == "delete":
+        parser.error(
+            "--all-levels with --operation delete would remove the row on the first level; "
+            "run one level at a time with a different --row-id"
+        )
 
     settings = load_settings()
     levels = list(db.ISOLATION_LEVELS) if args.all_levels else [args.isolation]

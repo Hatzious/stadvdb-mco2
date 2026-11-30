@@ -578,7 +578,7 @@ written to `data/simulation/`, which git ignores.
 
 ```powershell
 uv run python scripts/simulate.py concurrent-update --row-id 12345 --all-levels
-uv run python scripts/simulate.py concurrent-update --row-id 12345 --operation delete --all-levels
+uv run python scripts/simulate.py concurrent-update --row-id 12345 --operation delete --isolation "READ COMMITTED"
 uv run python scripts/simulate.py replication --row-id 12345 --all-levels
 uv run python scripts/simulate.py replication --row-id 12345 --node-down
 ```
