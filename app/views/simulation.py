@@ -8,6 +8,8 @@ Case 2: one transaction writes the row while two others read it. The writer slee
 so the timeline shows both the isolation-level behaviour on the writer's server and the brief
 replication lag on the fragment. See docs/handoff.md sections 3 and 4.
 
+Case 3: two app-node writers contend on server 0 and verify the winner on both copies.
+
 Worker threads only put events on a queue; every st.* call stays in the main thread.
 """
 
@@ -24,6 +26,7 @@ import streamlit as st
 
 import access
 import db
+import scenarios
 import ui
 import writes
 from settings import Settings
@@ -73,10 +76,13 @@ class Run:
     error: str = ""
     writer: WriteOutcome | None = None
     lag_seen: bool = False
+    concurrent_result: scenarios.ScenarioResult | None = None
 
     @property
     def consistent(self) -> bool:
         """The run finished cleanly and the two physical copies ended up equal."""
+        if self.concurrent_result is not None:
+            return self.concurrent_result.consistent
         if self.error or any(not reading.ok for reading in self.readings):
             return False
         copies = list(self.copies.values())
@@ -289,6 +295,25 @@ def _show_run(run: Run, count: int) -> None:
     """Render one stored run. Called from the main thread only."""
     st.divider()
     st.write(f"**Run {count}** — case {run.case} · {run.level} · row {run.row_id}")
+    if run.concurrent_result is not None:
+        result = run.concurrent_result
+        operation = "Delete row" if result.name == "concurrent_delete" else "Update delay"
+        st.caption(
+            f"{operation}. T1 starts as {ui.SERVER_NAMES[0]}. T2 starts as {ui.SERVER_NAMES[run.fragment]}. "
+            f"Both write attempts target server 0, which replicates the winning change to server {run.fragment}."
+        )
+        for name in ("T1", "T2"):
+            st.write(f"**{name}** — {result.outcomes.get(name, 'No outcome recorded')}")
+        if run.consistent:
+            st.success(f"Consistent. {result.detail}")
+        else:
+            st.warning(f"Scenario failed. {result.detail}")
+        _show_timeline(run.timeline)
+        servers = (0, run.fragment)
+        _show_copies("Copies before the run", result.copies_before, servers)
+        _show_copies("Copies after the run", result.copies_after, servers)
+        return
+
     details = [f"{reading.name} on {ui.SERVER_NAMES[reading.server_id]}" for reading in run.readings]
     if run.writer is not None:
         details.insert(0, f"{run.writer.name} (writer) on {ui.SERVER_NAMES.get(run.writer.server_id, '—')}")
@@ -319,8 +344,18 @@ def _show_run(run: Run, count: int) -> None:
     if run.error:
         st.error(run.error)
 
+    _show_timeline(run.timeline)
+    for reading in run.readings:
+        st.caption(f"{reading.name} ({ui.SERVER_NAMES[reading.server_id]}): {reading.outcome}.")
+
+    _show_copies(
+        "Copies after the run", run.copies, (0, run.fragment), empty_status="Missing or unreadable"
+    )
+
+
+def _show_timeline(timeline: list[scenarios.TimelineEvent]) -> None:
     st.markdown("**Timeline**")
-    begin = run.timeline[0][0] if run.timeline else 0.0
+    begin = timeline[0][0] if timeline else 0.0
     st.dataframe(
         [
             {
@@ -330,30 +365,44 @@ def _show_run(run: Run, count: int) -> None:
                 "Step": step,
                 "Detail": detail,
             }
-            for at, name, server_id, step, detail in run.timeline
+            for at, name, server_id, step, detail in timeline
         ],
         hide_index=True,
         width="stretch",
     )
-    for reading in run.readings:
-        st.caption(f"{reading.name} ({ui.SERVER_NAMES[reading.server_id]}): {reading.outcome}.")
 
-    st.markdown("**Copies after the run**")
-    st.dataframe(
-        [
-            {
-                "Server": ui.SERVER_NAMES[server_id],
-                "Present": "yes" if copy is not None else "not readable",
-                "Type": (copy.service_type or "(none)") if copy is not None else "—",
-                "Delay (min)": (
-                    "(none)" if copy is None or copy.stop_arrival_delay is None else copy.stop_arrival_delay
-                ),
-            }
-            for server_id, copy in sorted(run.copies.items())
-        ],
-        hide_index=True,
-        width="stretch",
-    )
+
+def _show_latest_run(runs: list[Run], case: int) -> None:
+    for number, run in reversed(list(enumerate(runs, 1))):
+        if run.case == case:
+            _show_run(run, number)
+            return
+
+
+def _show_copies(
+    title: str,
+    copies: dict[int, access.Service | None],
+    servers: tuple[int, int],
+    *,
+    empty_status: str = "Missing",
+) -> None:
+    st.markdown(f"**{title}**")
+    rows = []
+    for server_id in servers:
+        copy = copies.get(server_id)
+        if copy is not None:
+            status = "Present"
+        elif server_id in copies:
+            status = empty_status
+        else:
+            status = "Unavailable"
+        rows.append({
+            "Server": ui.SERVER_NAMES[server_id],
+            "Status": status,
+            "Type": (copy.service_type or "(none)") if copy is not None else "—",
+            "Delay (min)": copy.stop_arrival_delay if copy is not None else None,
+        })
+    st.dataframe(rows, hide_index=True, width="stretch")
 
 
 # --- Page ---------------------------------------------------------------------------------------
@@ -407,6 +456,8 @@ if start_run:
         result = run_case1(settings, found.row, level, float(pause))
     state["sim_runs"].append(result)
 
+_show_latest_run(state["sim_runs"], 1)
+
 # --- Case 2: one writer, two readers ------------------------------------------------------------
 
 st.divider()
@@ -448,13 +499,41 @@ if start_run2:
                             level, float(hold))
     state["sim_runs"].append(result2)
 
-# --- Stored runs --------------------------------------------------------------------------------
+_show_latest_run(state["sim_runs"], 2)
 
-for case_number, label in ((1, "Case 1"), (2, "Case 2")):
-    runs = [run for run in state["sim_runs"] if run.case == case_number]
-    if runs:
-        st.subheader(f"Results — {label}")
-        _show_run(runs[-1], len(state["sim_runs"]))
+st.divider()
+st.subheader("Case 3 — concurrent writes to the same row")
+st.write(
+    "T1 starts from server 0 and T2 starts from the fragment that holds the row. "
+    "Both writers use server 0's database. The winning change is then replicated to the fragment."
+)
+case3_row_id = st.number_input(
+    "Case 3 demo row ID", min_value=1, value=default_row_id, step=1, key="case3_row_id",
+    help="Use an existing demo row. The scenario writes to the configured databases.",
+)
+operation3 = st.radio("Both writers attempt to", ["Update delay", "Delete row"], key="case3_operation")
+if operation3 == "Delete row":
+    st.warning("A successful delete removes the demo row from both copies.")
+else:
+    st.caption("A successful run adds 3 minutes to the demo row's delay, treating a missing delay as zero.")
+
+if st.button("▶ Run case 3", type="primary", key="run_case3"):
+    try:
+        with st.spinner("Running the two writers..."):
+            result3 = scenarios.concurrent_update(
+                settings, case3_row_id, level, operation="delete" if operation3 == "Delete row" else "update"
+            )
+    except (ValueError, db.ServerProblem, access.Unavailable) as error:
+        st.error(str(error))
+    else:
+        fragment3 = next(server for server in result3.copies_before if server != 0)
+        state["sim_runs"].append(Run(
+            3, result3.isolation, result3.row_id, fragment3, result3.events, [], result3.copies_after,
+            concurrent_result=result3,
+        ))
+
+
+_show_latest_run(state["sim_runs"], 3)
 
 st.caption(f"{len(state['sim_runs'])} run(s) recorded in this session (change the isolation level and run again).")
 st.download_button(
