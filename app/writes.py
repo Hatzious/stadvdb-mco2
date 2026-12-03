@@ -16,8 +16,11 @@ If the primary refuses (conflict, lock timeout, serialization failure), nothing 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+
+from psycopg import Cursor
 
 import db
 import replication
@@ -25,6 +28,8 @@ from access import CENTRAL, OTHERS_SERVER, SPRINTER_SERVER, Service, Unavailable
 from settings import Settings
 
 INSERT_ATTEMPTS = 3  # retries when someone else took the same new ID a moment earlier
+# Receives the primary's server ID and a cursor inside the write transaction.
+BeforeChange = Callable[[int, Cursor], None]
 
 
 class EditConflict(db.Refused):
@@ -55,10 +60,13 @@ def _commit_on_primary(
     after: Service | None,
     isolation: str,
     on_event: db.EventHandler | None,
+    before_change: BeforeChange | None,
 ) -> int:
     """The data change plus its log entry, in one transaction. Returns the log entry's ID."""
     row = after or before
     with db.transaction(settings, primary, isolation, on_event) as cur:
+        if before_change is not None:
+            before_change(primary, cur)
         # 1. The data change first: it takes the row lock, so two writers to one row queue up here and
         #    the second one gets its log entry ID only after the first has committed.
         if operation == "update":
@@ -93,6 +101,7 @@ def _write(
     after: Service | None,
     isolation: str,
     on_event: db.EventHandler | None,
+    before_change: BeforeChange | None = None,
 ) -> WriteResult:
     row = after or before
     fragment = fragment_for(row.service_type)
@@ -103,7 +112,9 @@ def _write(
             unavailable.append(primary)
             continue
         try:
-            entry_id = _commit_on_primary(settings, primary, secondary, operation, before, after, isolation, on_event)
+            entry_id = _commit_on_primary(
+                settings, primary, secondary, operation, before, after, isolation, on_event, before_change
+            )
         except db.ServerDown:
             # If it died during COMMIT, the write may have landed anyway. Writing it on the other copy is
             # still safe: each copy's log entry will find the other copy already holding the result.
@@ -124,6 +135,8 @@ def update_row(
     after: Service,
     isolation: str = db.DEFAULT_ISOLATION,
     on_event: db.EventHandler | None = None,
+    *,
+    before_change: BeforeChange | None = None,
 ) -> WriteResult:
     """Change a row. `before` is the row as the user saw it; `after` is what it should become.
 
@@ -133,7 +146,7 @@ def update_row(
         raise ValueError("The ID can't be changed.")
     if after.service_type != before.service_type:
         raise ValueError("The service type can't be changed: delete the row and insert it again instead.")
-    return _write(settings, "update", before, after, isolation, on_event)
+    return _write(settings, "update", before, after, isolation, on_event, before_change)
 
 
 def delete_row(
@@ -141,9 +154,11 @@ def delete_row(
     before: Service,
     isolation: str = db.DEFAULT_ISOLATION,
     on_event: db.EventHandler | None = None,
+    *,
+    before_change: BeforeChange | None = None,
 ) -> WriteResult:
     """Delete a row, if it still holds the values the user saw (`before`). Otherwise EditConflict."""
-    return _write(settings, "delete", before, None, isolation, on_event)
+    return _write(settings, "delete", before, None, isolation, on_event, before_change)
 
 
 def next_id(settings: Settings, on_event: db.EventHandler | None = None) -> int:

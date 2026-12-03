@@ -109,91 +109,108 @@ def _new_delay(row: access.Service, amount: int) -> int:
 def concurrent_update(
     settings: Settings, row_id: int, isolation: str, hold: float = 3.0, operation: str = "update"
 ) -> ScenarioResult:
-    """Two writers, started from two app copies, try to change or delete the same row.
-
-    T2 reads its snapshot first (on the fragment copy), then T1 takes the row lock at "logged" and
-    holds it until T2 is inside its write transaction. Both writers use the real writes.update_row /
-    delete_row path, so the before-check decides the outcome: EditConflict at READ COMMITTED (and
-    below), serialization failure (40001) at REPEATABLE READ and SERIALIZABLE.
-
-    Writes always go to server 0 first in this design. "Two nodes" therefore means two app copies
-    starting transactions (their application_name shows which); both commits serialize on the
-    central primary because the fixed order is what prevents cross-server deadlocks.
-    """
-    first = access.read_on(settings, 0, row_id)
-    if first is None:
-        raise ValueError(f"Row {row_id} doesn't exist on server 0. Pick another ID.")
-    fragment = access.fragment_for(first.service_type)
-    servers = (0, fragment)
+    """Run two app-node writers against the same row on the central database."""
     events: queue.Queue[TimelineEvent] = queue.Queue()
     outcomes: dict[str, str] = {}
-    copies_before = _read_copies(settings, row_id, isolation, servers)
-    snapshotted = threading.Event()  # T2 has read the old value on its copy
-    logged = threading.Event()       # T1 has taken the row lock
-    t2_writing = threading.Event()   # T2 is inside its write transaction
+    central_settings = replace(settings, server_id=0)
+    first = access.read_on(central_settings, 0, row_id, isolation)
+    if first is None:
+        raise ValueError(f"Row {row_id} doesn't exist on server 0. Pick another ID.")
+    events.put((time.time(), "T1", 0, "read original", f"delay={first.stop_arrival_delay}"))
+    fragment = access.fragment_for(first.service_type)
+    fragment_settings = replace(settings, server_id=fragment)
+    second = access.read_on(fragment_settings, fragment, row_id, isolation)
+    if second != first:
+        raise ValueError(f"Row {row_id} differs between server 0 and server {fragment}. Use a synchronized demo row.")
+    events.put((time.time(), "T2", fragment, "read original", f"delay={second.stop_arrival_delay}"))
+    copies_before = {0: first, fragment: second}
+    logged = threading.Event()
+    snapshot_ready = threading.Barrier(2, timeout=hold)
 
-    def writer(name: str, own_server_id: int, amount: int) -> None:
-        own_settings = replace(settings, server_id=own_server_id)
-        before = access.read_on(own_settings, own_server_id, row_id)
-        if name == "T2":
-            snapshotted.set()
-        if before is None:
-            outcomes[name] = "failed: the row was missing on this copy"
-            events.put((time.time(), name, own_server_id, "error", outcomes[name]))
-            return
+    def wait_for_snapshot() -> None:
+        try:
+            snapshot_ready.wait()
+        except threading.BrokenBarrierError as error:
+            raise db.Refused(0, "The writers did not synchronize before the timeout.") from error
+
+    def writer(name: str, own_settings: Settings, before: access.Service, amount: int) -> None:
         after = None if operation == "delete" else replace(before, stop_arrival_delay=_new_delay(before, amount))
+
+        def prepare(server_id: int, cur) -> None:
+            if server_id != 0:
+                raise db.Refused(server_id, "Case 3 requires both writes to execute on server 0.")
+            if name == "T2":
+                # BEGIN alone does not establish a PostgreSQL snapshot. Read while T1 is uncommitted.
+                cur.execute("SELECT stop_rdt_id FROM services WHERE stop_rdt_id = %s", (row_id,))
+                if cur.fetchone() is None:
+                    raise db.Refused(server_id, f"Row {row_id} disappeared before T2 acquired its snapshot.")
+                events.put((time.time(), name, server_id, "snapshot acquired", f"read row {row_id} before T1 committed"))
+                wait_for_snapshot()
 
         def report(event: db.Event) -> None:
             events.put((event.at, name, event.server_id, event.step, event.detail))
-            if name == "T2" and event.step == "begin":
-                t2_writing.set()
-            elif name == "T1" and event.step == "logged":
+            if name == "T1" and event.step == "logged":
                 logged.set()
-                # Keep the row lock until T2 is in its transaction (at most `hold` seconds), so T2
-                # has to wait for this commit and can't slip in before it.
-                t2_writing.wait(timeout=hold)
+                wait_for_snapshot()
 
-        if name == "T2" and not logged.wait(timeout=15):
-            events.put((time.time(), name, own_server_id, "warning", "T1 never reached 'logged'"))
         try:
+            if name == "T2" and not logged.wait(timeout=15):
+                raise db.Refused(0, "T1 did not reach the replication log before the timeout.")
             if operation == "delete":
-                result = writes.delete_row(own_settings, before, isolation=isolation, on_event=report)
+                result = writes.delete_row(own_settings, before, isolation, report, before_change=prepare)
             else:
-                result = writes.update_row(own_settings, before, after, isolation=isolation, on_event=report)
-        except writes.EditConflict as error:  # a subclass of db.Refused: catch it first
+                result = writes.update_row(own_settings, before, after, isolation, report, before_change=prepare)
+        except writes.EditConflict as error:
             outcomes[name] = f"EditConflict: {error.reason}"
-            events.put((time.time(), name, getattr(error, "server_id", own_server_id), "EditConflict", error.reason))
+            events.put((time.time(), name, error.server_id, "EditConflict", error.reason))
         except db.Refused as error:
-            outcomes[name] = f"Refused({error.sqlstate}): {error.reason}"
-            events.put((time.time(), name, getattr(error, "server_id", own_server_id), "Refused", error.reason))
+            label = f"Refused({error.sqlstate})" if error.sqlstate else "Refused"
+            outcomes[name] = f"{label}: {error.reason}"
+            events.put((time.time(), name, error.server_id, label, error.reason))
         except (db.ServerProblem, access.Unavailable) as error:
             outcomes[name] = f"{type(error).__name__}: {error}"
-            events.put((time.time(), name, own_server_id, type(error).__name__, str(error)))
+            events.put((time.time(), name, getattr(error, "server_id", 0), type(error).__name__, str(error)))
         else:
             outcomes[name] = f"committed on server {result.primary}; other copy {result.other_copy}"
             events.put((time.time(), name, result.primary, "result", outcomes[name]))
+        finally:
+            # If T1 exited before taking the lock, let T2 fail promptly without executing its write.
+            if name == "T1" and not logged.is_set():
+                snapshot_ready.abort()
+                logged.set()
 
-    # T2 reads first, while both copies still hold the old value; then T1 starts and takes the lock.
-    t2 = threading.Thread(target=writer, args=("T2", fragment, 5))
-    t1 = threading.Thread(target=writer, args=("T1", 0, 3))
-    t2.start()
-    snapshotted.wait(timeout=15)
-    t1.start()
-    for thread in (t2, t1):
+    threads = (
+        threading.Thread(target=writer, args=("T2", fragment_settings, second, 5)),
+        threading.Thread(target=writer, args=("T1", central_settings, first, 3)),
+    )
+    for thread in threads:
+        thread.start()
+    for thread in threads:
         thread.join()
 
-    copies_after = _read_copies(settings, row_id, isolation, servers)
+    copies_after = {}
+    verification_errors = []
+    for server_id in copies_before:
+        try:
+            copies_after[server_id] = access.read_on(settings, server_id, row_id, isolation)
+        except (db.ServerProblem, access.Unavailable) as error:
+            verification_errors.append(str(error))
+            events.put((time.time(), "Verification", server_id, "read failed", str(error)))
+
     expected = "EditConflict" if isolation in db.ISOLATION_LEVELS[:2] else "Refused(40001)"
     expected_row = None if operation == "delete" else replace(first, stop_arrival_delay=_new_delay(first, 3))
+    verified = len(copies_after) == 2 and all(copy == expected_row for copy in copies_after.values())
     consistent = (
-        outcomes["T1"].startswith("committed")
-        and expected in outcomes["T2"]
-        and copies_after[0] == copies_after[fragment] == expected_row
+        outcomes.get("T1", "").startswith("committed on server 0;")
+        and outcomes.get("T2", "").startswith(f"{expected}:")
+        and verified
     )
     detail = (
-        f"T2 expected {expected}; only T1's {operation} should survive on both copies "
-        f"(no lost update). Copies converged: {copies_after[0] == copies_after[fragment]}."
+        f"T2 expected {expected}. "
+        + ("Both copies show T1's result." if verified else "Could not verify T1's result on both copies.")
     )
+    if verification_errors:
+        detail += " " + " ".join(verification_errors)
     return ScenarioResult(
         f"concurrent_{operation}", isolation, row_id, _drain(events), outcomes,
         copies_before, {}, copies_after, consistent, detail,
